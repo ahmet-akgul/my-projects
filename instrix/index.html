@@ -558,7 +558,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Ar
 
 /* === PROFILE GRID + TEXT VISIBILITY HARDENING === */
 body,button,input,textarea,select,
-.logo span,.nav-btn,.top-title,.story-name,.feed-tabs,.pill,
+.nav-btn,.top-title,.story-name,.feed-tabs,.pill,
 .post-user,.post-meta,.likes,.caption,.comments-link,.time,
 .right-card,.section-head,.profile-head,.profile-tab,.stats,.bio,
 .person-row,.notif-row,.chat-row,.row-copy,.msg,.msg-author,.msg-time,
@@ -571,10 +571,8 @@ html,body{
   text-rendering:optimizeLegibility;
 }
 .logo span{
-  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif!important;
-  font-style:normal!important;
-  font-weight:800!important;
-  letter-spacing:-1.2px!important;
+  font-weight:800;
+  letter-spacing:-1.2px;
 }
 #profileGrid{
   width:100%;
@@ -901,6 +899,7 @@ var currentCommentPost=null,currentReplyTo=null,currentConversation=null,message
 var composerType="post";
 var storyTimer=null,storyTick=null,storyKeyHandler=null,storyTouchStartX=0,externalSyncAttempted=false;
 var cache={profiles:{},posts:[],likes:{},commentsCount:{},saved:{}};
+var postDetailRequest=0;
 
 function q(s){return document.querySelector(s)}
 function qa(s){return Array.prototype.slice.call(document.querySelectorAll(s))}
@@ -913,7 +912,7 @@ function loading(target){q(target).innerHTML='<div class="loading"><div><div cla
 function empty(target,icon,title,text){q(target).innerHTML='<div class="empty"><i class="'+icon+'"></i><h3>'+safe(title)+'</h3><div>'+safe(text)+'</div></div>'}
 function clearStoryProgressTimers(){if(storyTimer){clearTimeout(storyTimer);storyTimer=null}if(storyTick){clearInterval(storyTick);storyTick=null}}
 function stopStoryTimers(){clearStoryProgressTimers();if(storyKeyHandler){document.removeEventListener("keydown",storyKeyHandler);storyKeyHandler=null}}
-function closeModal(id){if(id==="storyModal")stopStoryTimers();q("#"+id).classList.remove("show")}
+function closeModal(id){if(id==="storyModal")stopStoryTimers();if(id==="postDetailModal")postDetailRequest++;q("#"+id).classList.remove("show")}
 function openModal(id){q("#"+id).classList.add("show")}
 function setBusy(btn,busy,label){if(!btn)return;btn.disabled=busy;if(label)btn.textContent=busy?"İşleniyor...":label}
 function titleFor(v){return{home:"Ana Sayfa",search:"Ara",explore:"Senin için",reels:"Clips",dm:"Mesajlar",notifications:"Bildirimler",profile:"Profil"}[v]||"Instrix"}
@@ -971,9 +970,14 @@ async function enterApp(){
   if(!user)return showAuth();
   try{me=await ensureProfile()}catch(err){toast("Profil yüklenemedi: "+err.message);return}
   q("#authScreen").classList.add("hidden");q("#app").classList.remove("hidden");
-  syncMeUi();subscribeNotifications();await showView("home",false);
+  syncMeUi();subscribeNotifications();await showView("home",false);openSharedPost();
 }
 
+function openSharedPost(){
+  var match=location.hash.match(/^#post-([0-9a-f-]{36})$/i);
+  if(match&&user&&!q("#app").classList.contains("hidden"))openPostDetail(match[1]);
+}
+window.addEventListener("hashchange",openSharedPost);
 function showAuth(){q("#app").classList.add("hidden");q("#authScreen").classList.remove("hidden")}
 
 function syncMeUi(){q("#meMiniAvatar").src=avatar(me);q("#meMiniUser").textContent="@"+me.username}
@@ -1041,11 +1045,12 @@ async function loadFeed(){
   var pmap=await getProfiles(posts.map(function(p){return p.user_id}));
   var results=await Promise.all([
     db.from("instrix_post_likes").select("post_id,user_id").in("post_id",ids),
-    db.from("instrix_comments").select("id,post_id,user_id,body,created_at").in("post_id",ids).order("created_at",{ascending:true}),
+    fetchPostComments(ids),
     db.from("instrix_saved_posts").select("post_id").eq("user_id",user.id).in("post_id",ids),
     db.from("instrix_post_media").select("*").in("post_id",ids).order("position",{ascending:true})
   ]);
   var likes=results[0],comments=results[1],saved=results[2],media=results[3];
+  if(comments.error){empty("#feed","fa-solid fa-triangle-exclamation","Yorumlar yüklenemedi",comments.error.message);return}
   var lc={},liked={},cc={},sv={},mm={},cp={};
   (likes.data||[]).forEach(function(x){lc[x.post_id]=(lc[x.post_id]||0)+1;if(x.user_id===user.id)liked[x.post_id]=true});
   (comments.data||[]).forEach(function(x){cc[x.post_id]=(cc[x.post_id]||0)+1;(cp[x.post_id]||(cp[x.post_id]=[])).push(x)});
@@ -1057,6 +1062,19 @@ async function loadFeed(){
   q("#feed").innerHTML=posts.map(function(p){return postHtml(p,pmap[p.user_id],lc[p.id]||0,cc[p.id]||0,liked[p.id],sv[p.id],mm[p.id]||[],cp[p.id]||[],pmap)}).join("");
   bindPosts();
   if(posts.length<5)renderHomeExternalFallback(false);
+}
+
+async function fetchPostComments(ids){
+  var rows=[],pageSize=500,offset=0;
+  for(;;){
+    var result=await db.from("instrix_comments").select("id,post_id,user_id,body,created_at")
+      .in("post_id",ids).order("created_at",{ascending:true}).order("id",{ascending:true})
+      .range(offset,offset+pageSize-1);
+    if(result.error)return result;
+    var batch=result.data||[];rows.push.apply(rows,batch);
+    if(batch.length<pageSize)return{data:rows,error:null};
+    offset+=pageSize;
+  }
 }
 
 function oneMediaHtml(url,type){
@@ -1102,12 +1120,14 @@ function bindPosts(){
 async function openPostDetail(postOrId){
   var seedPost=postOrId&&typeof postOrId==="object"?postOrId:null;
   var postId=String(seedPost?seedPost.id:(postOrId||"")).trim();
+  var request=++postDetailRequest;
   loading("#postDetailBody");openModal("postDetailModal");
   var cachedPost=seedPost||(cache.postById&&cache.postById[postId])||(cache.posts||[]).find(function(x){return String(x.id)===postId})||null;
   var p=cachedPost;
 
   if(!p){
     var r=await db.from("instrix_posts").select("*").eq("id",postId).limit(1);
+    if(request!==postDetailRequest)return;
     if(r.error){
       console.error("Post detail query failed",r.error);
       empty("#postDetailBody","fa-solid fa-triangle-exclamation","Gönderi yüklenemedi",r.error.message);
@@ -1123,16 +1143,20 @@ async function openPostDetail(postOrId){
 
   cache.postById=cache.postById||{};cache.postById[String(p.id)]=p;
   var prof=(await getProfiles([p.user_id]))[p.user_id]||cache.profiles[p.user_id]||{};
+  if(request!==postDetailRequest)return;
   var results=await Promise.all([
     db.from("instrix_post_likes").select("post_id,user_id").eq("post_id",p.id),
-    db.from("instrix_comments").select("id,user_id,body,created_at").eq("post_id",p.id).order("created_at",{ascending:true}),
+    fetchPostComments([p.id]),
     db.from("instrix_saved_posts").select("post_id").eq("user_id",user.id).eq("post_id",p.id).limit(1),
     db.from("instrix_post_media").select("*").eq("post_id",p.id).order("position",{ascending:true})
   ]);
+  if(results[1].error){empty("#postDetailBody","fa-solid fa-triangle-exclamation","Yorumlar yüklenemedi",results[1].error.message);return}
   var likes=results[0].data||[],detailComments=results[1].data||[],liked=likes.some(function(x){return x.user_id===user.id}),saved=!!((results[2].data||[])[0]),media=results[3].data||[];
-  var detailProfiles=await getProfiles(detailComments.map(function(x){return x.user_id}));detailProfiles[p.user_id]=prof;
+  var detailProfiles=await getProfiles(detailComments.map(function(x){return x.user_id}));
+  if(request!==postDetailRequest)return;
+  detailProfiles[p.user_id]=prof;
   cache.likes[p.id]=liked;cache.saved[p.id]=saved;cache.media=cache.media||{};cache.media[p.id]=media;
-  q("#postDetailBody").innerHTML=postHtml(p,prof,likes.length,detailComments.length,liked,saved,media,detailComments,detailProfiles)+
+  q("#postDetailBody").innerHTML=postHtml(p,prof,likes.length,detailComments.length,liked,saved,media,[],detailProfiles)+
     '<div style="border-top:1px solid #262626;padding:14px">'+
     '<div style="font-weight:700;margin-bottom:10px">Yorumlar</div>'+
     (detailComments.length?detailComments.map(function(c){var cp=detailProfiles[c.user_id]||{};return'<div class="comment-row" style="padding:8px 0"><img class="avatar" src="'+avatar(cp)+'" alt=""><div class="comment-copy"><div><b>'+safe(cp.username||"kullanici")+'</b> '+richText(c.body)+'</div><div class="tiny">'+ago(c.created_at)+'</div></div></div>'}).join(""):'<div class="tiny">Henüz yorum yok.</div>')+
@@ -1568,9 +1592,9 @@ async function loadProfile(id,tab){
     var src=String(first.media_url||x.media_url||"");
     var bg=safe(src);
     var thumb=first.media_type==="video"
-      ?'<video src="'+safe(src)+'" muted playsinline preload="auto"></video>'
+      ?'<video src="'+safe(src)+'" muted playsinline preload="metadata"></video>'
       :'<img src="'+safe(src)+'" alt="'+safe((x.caption||"Gönderi").slice(0,80))+'" loading="eager" decoding="async">';
-    return'<div class="grid-item" data-profile-post="'+x.id+'" style="background-image:url(&quot;'+bg+'&quot;)">'+thumb+(mm.length>1?'<span style="position:absolute;right:8px;top:8px;text-shadow:0 2px 6px #000"><i class="fa-solid fa-clone"></i></span>':'')+'</div>'
+    return'<div class="grid-item" data-profile-post="'+x.id+'" style="'+(first.media_type==="video"?"":'background-image:url(&quot;'+bg+'&quot;)')+'">'+thumb+(mm.length>1?'<span style="position:absolute;right:8px;top:8px;text-shadow:0 2px 6px #000"><i class="fa-solid fa-clone"></i></span>':'')+'</div>'
   }).join("");
   qa("[data-profile-post]").forEach(function(el,i){el.onclick=function(){openPostDetail(posts[i]||el.getAttribute("data-profile-post"))}})
 }
