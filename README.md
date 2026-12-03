@@ -30,7 +30,7 @@ Key features:
 - Local save system with `localStorage`
 - Remote-player interpolation for smoother movement
 
-Repository: https://github.com/ametrix13/ben10-oyunu
+Repository: https://github.com/ahmet-akgul/monster-district-online
 
 ## Tech & Tools
 
@@ -59,7 +59,7 @@ I'm currently focused on improving my software portfolio by building complete, p
 ## Links
 
 - LinkedIn: https://www.linkedin.com/in/ahmet-akgul-0a651436b
-- GitHub: https://github.com/ametrix13
+- GitHub: https://github.com/ahmet-akgul
 - Business: ahmetmakgul@gmail.com
 
 ---
